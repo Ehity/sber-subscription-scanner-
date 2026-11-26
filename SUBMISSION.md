@@ -7,7 +7,7 @@
 - Назначение: поиск регулярных списаний в банковской выписке и отчёт о подписках.
 - Демо: https://ehity.github.io/sber-subscription-scanner-
 
-Статус публикации: изменения подготовлены в локальной копии. Коммит, push и ссылки на конкретные успешные запуски будут добавлены после отдельного подтверждения автора. До публикации репозиторий не содержит эту версию и связанные с ней CI-запуски.
+Статус публикации: финальная версия опубликована в `main`. Коммит исправления backend-зависимостей: [`92a4535`](https://github.com/Ehity/sber-subscription-scanner-/commit/92a4535). Успешные запуски: [Quality CI](https://github.com/Ehity/sber-subscription-scanner-/actions/runs/45882637568) и [Project CI](https://github.com/Ehity/sber-subscription-scanner-/actions/runs/45882637482).
 
 ## Новый вклад
 
@@ -36,6 +36,8 @@ Workflow: [.github/workflows/quality.yml](.github/workflows/quality.yml)
 
 Страница запусков: https://github.com/Ehity/sber-subscription-scanner-/actions/workflows/quality.yml
 
+Успешный запуск для `92a4535`: https://github.com/Ehity/sber-subscription-scanner-/actions/runs/45882637568 — все три job завершились со статусом `success`.
+
 Workflow запускается на `push`, `pull_request` и вручную. Содержит три независимых job:
 
 | Job | Проверка | Диагностика при ошибке |
@@ -51,6 +53,8 @@ Workflow запускается на `push`, `pull_request` и вручную. �
 Workflow: [.github/workflows/project.yml](.github/workflows/project.yml)
 
 Страница запусков: https://github.com/Ehity/sber-subscription-scanner-/actions/workflows/project.yml
+
+Успешный запуск для `92a4535`: https://github.com/Ehity/sber-subscription-scanner-/actions/runs/45882637482 — job `Generate and validate report` завершился со статусом `success`.
 
 Полезный сценарий:
 
@@ -70,7 +74,7 @@ Workflow: [.github/workflows/project.yml](.github/workflows/project.yml)
 - невалидная дата `2026-02-30` исключена;
 - `YNDX_PLUS` и `YANDEX PLUS` объединены в одну подписку.
 
-Как проверить артефакт после публикации: открыть страницу запусков Project CI, выбрать успешный run, в блоке **Artifacts** скачать `subscription-report` и открыть HTML в браузере. Рядом в архиве находится JSON с `input_sha256`, датой и машинными данными.
+Как проверить артефакт: открыть страницу запусков Project CI, выбрать успешный run, в блоке **Artifacts** скачать `subscription-report` и открыть HTML в браузере. Рядом в архиве находится JSON с `input_sha256`, датой и машинными данными. На 2026-11-27 артефакт доступен, его размер — 3 605 байт, SHA-256 архива — `8616a500730d550da5cd0348a8e9ee3b980f9bbadba46217ea277a70382c7893`.
 
 ## Локальное воспроизведение
 
@@ -98,10 +102,10 @@ npm run build
 
 ## Фактический локальный прогон
 
-Дата проверки: 2026-11-26.
+Дата проверки: 2026-11-27.
 
 - Ruff: `All checks passed!`;
-- pytest: 73 теста; локально `72 passed, 1 skipped` (symlink требует отдельного разрешения Windows), одно неблокирующее предупреждение Starlette/anyio;
+- pytest: 73 теста; локально `72 passed, 1 skipped` (symlink требует отдельного разрешения Windows), предупреждение Starlette/anyio устранено;
 - JS regressions: 5 подписок, уникальные ID, корректные даты, склейка брендов и различия длинных названий;
 - parity: demo — 26 транзакций/5 подписок; календарный fixture — 19/4; сравниваются также `next_charge` и `active` при фиксированной дате;
 - отчёт: 5 подписок, 1 895,00 ₽/мес, HTML побайтно соответствует каноническому рендеру JSON;
@@ -123,7 +127,7 @@ npm run build
 - [x] `README.md`, `SUBMISSION.md`, `AI_MODELS.md`.
 - [x] Синтетические данные без секретов.
 - [x] Локальные проверки и браузерный smoke test пройдены.
-- [ ] Изменения опубликованы в `main`.
-- [ ] Quality CI имеет успешный запуск; конкретная ссылка добавлена сюда.
-- [ ] Project CI имеет успешный запуск; конкретная ссылка добавлена сюда.
+- [x] Изменения опубликованы в `main`.
+- [x] Quality CI имеет успешный запуск: https://github.com/Ehity/sber-subscription-scanner-/actions/runs/45882637568
+- [x] Project CI имеет успешный запуск: https://github.com/Ehity/sber-subscription-scanner-/actions/runs/45882637482
 - [ ] Артефакт `subscription-report` скачан и проверен преподавателем.
