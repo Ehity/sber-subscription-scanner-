@@ -1,0 +1,68 @@
+name: Quality CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests and Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: subscription-web/requirements.txt
+      - name: Install backend and dev dependencies
+        run: |
+          python -m pip install -r subscription-web/requirements.txt -r subscription-web/requirements-dev.txt
+      - name: Ruff
+        run: python -m ruff check .
+      - name: Pytest
+        run: python -m pytest subscription-web/backend/tests -q
+
+  analyzer-parity:
+    name: Python and JavaScript analyzer parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: subscription-web/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install backend dependencies
+        run: python -m pip install -r subscription-web/requirements.txt
+      - name: JavaScript regression checks
+        run: node scripts/check_analyzer_regressions.mjs
+      - name: Cross-language parity check
+        run: python scripts/check_parity.py
+
+  frontend:
+    name: Frontend dependency audit and production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: subscription-web/frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: subscription-web/frontend
+        run: npm ci
+      - name: Audit frontend dependencies
+        working-directory: subscription-web/frontend
+        run: npm audit --audit-level=low
+      - name: Build UI
+        working-directory: subscription-web/frontend
+        run: npm run build

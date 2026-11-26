@@ -162,6 +162,11 @@ def translit(s: str) -> str:
     return "".join(_TRANSLIT.get(c, c) for c in str(s).upper())
 
 
+def subscription_id(title: str) -> str:
+    slug = re.sub(r"[^A-Z0-9]+", "_", translit(title)).strip("_").lower()
+    return slug or "sub"
+
+
 def normalize_description(desc: str) -> str:
     # транслитерация: «ПЯТЕРОЧКА» и «PYATEROCHKA» — один и тот же магазин
     s = translit(desc)
@@ -640,7 +645,7 @@ def _build_columns(header_words, data_lines, header_line) -> list[dict]:
     # полоса без слов заголовка — хвост соседней колонки (описание переносится
     # по строкам и рвёт полосу на куски), приклеиваем её влево
     merged: list[dict] = []
-    for band, ws in zip(bands, titles):
+    for band, ws in zip(bands, titles, strict=False):
         if ws or not merged:
             merged.append({"band": list(band), "words": ws})
         else:
@@ -679,7 +684,7 @@ def _build_columns(header_words, data_lines, header_line) -> list[dict]:
 
 def _detect_columns(lines: list[list[dict]]) -> list[dict] | None:
     """Ищет строку-заголовок таблицы и возвращает колонки [{x0, title, role}]."""
-    data_lines = [l for l in lines if _is_data_line(l)]
+    data_lines = [line for line in lines if _is_data_line(line)]
     for i, line in enumerate(lines):
         if _is_data_line(line):
             continue
@@ -874,8 +879,11 @@ def _transactions_from_pages(pages: list[list[dict]]) -> list[dict]:
                 r"\s+", " ",
                 " ".join(t for _y, t in sorted(r["desc"], key=lambda p: -p[0])),
             ).strip()
-            cell = lambda role: (r["cells"][idx[role]] if role in idx else "")  # noqa: E731
-            num = lambda role: (parse_cell_number(cell(role)) if role in idx else None)  # noqa: E731
+            def cell(role: str, row: dict = r, indexes: dict = idx) -> str:
+                return row["cells"][indexes[role]] if role in indexes else ""
+
+            def num(role: str, cell_func=cell):
+                return parse_cell_number(cell_func(role)) if role in idx else None
             records.append({
                 "date": _parse_date(r["m"].group(1)),
                 "debit": num("debit"),
@@ -941,7 +949,7 @@ def parse_pdf(content: bytes) -> list[dict]:
                 for w in page.extract_words(x_tolerance=1.5)
             ])
             text = page.extract_text() or ""
-            lines.extend(l.strip() for l in text.splitlines() if l.strip())
+            lines.extend(line.strip() for line in text.splitlines() if line.strip())
 
     txs = _transactions_from_pages(pages)
     return txs if txs else _transactions_from_lines(lines)
@@ -988,7 +996,7 @@ def _transactions_from_lines(lines: list[str]) -> list[dict]:
       3) реальная выписка СберБанк Онлайн: 'дата | категория | сумма | остаток',
          а мерчант, время и код авторизации — следующей строкой
     """
-    rows = [l.rstrip() for l in lines if l and l.strip()]
+    rows = [line.rstrip() for line in lines if line and line.strip()]
 
     records: list[dict] = []
     cur: dict | None = None
@@ -1217,7 +1225,8 @@ def detect_price_change(items: list[dict]) -> dict:
     }
 
 
-def detect_subscriptions(txs: list[dict]) -> list[dict]:
+def detect_subscriptions(txs: list[dict], as_of: date | None = None) -> list[dict]:
+    today = as_of or date.today()
     # микросписания (< 1 ₽) и нули — обрывки реквизитов, не операции
     txs = [t for t in txs if abs(t["amount"]) >= 1]
     groups: dict[tuple, list[dict]] = {}
@@ -1311,10 +1320,10 @@ def detect_subscriptions(txs: list[dict]) -> list[dict]:
         # следующее списание: дата в будущем даже если платежи давно прекратились
         step = _PERIOD_MONTHS[period]
         next_date = _add_months(last, step)
-        while next_date < date.today():
+        while next_date < today:
             next_date = _add_months(next_date, step)
         subs.append({
-            "id": re.sub(r"\W+", "_", title.lower())[:40] or "sub",
+            "id": subscription_id(title),
             "name": name if key[0] == "brand" else title,
             "category": cat,
             "icon": icon,
@@ -1326,7 +1335,7 @@ def detect_subscriptions(txs: list[dict]) -> list[dict]:
             # сколько уже отдано этому сервису за период выписки
             "total_paid": round(sum(abs(t["amount"]) for t in stable), 2),
             # списаний давно нет — подписку, похоже, уже отменили
-            "active": (date.today() - last).days <= _PERIOD_MONTHS[period] * 31 * 2,
+            "active": (today - last).days <= _PERIOD_MONTHS[period] * 31 * 2,
             "first_charge": stable[0]["date"].isoformat(),
             "last_charge": last.isoformat(),
             "next_charge": next_date.isoformat(),

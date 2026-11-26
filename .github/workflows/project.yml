@@ -1,0 +1,46 @@
+name: Project CI - Subscription Report
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: Generate and validate report
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: subscription-web/requirements.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r subscription-web/requirements.txt
+      - name: Generate HTML and JSON report
+        env:
+          REPORT_AS_OF: "2026-11-26"
+        run: |
+          python subscription-web/backend/report.py \
+            --input examples/demo_statement.csv \
+            --html dist/subscription-report.html \
+            --json dist/subscription-report.json \
+            --as-of "$REPORT_AS_OF"
+      - name: Validate artifacts
+        run: |
+          python scripts/validate_report.py \
+            dist/subscription-report.json \
+            dist/subscription-report.html
+      - name: Upload report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: subscription-report
+          path: |
+            dist/subscription-report.html
+            dist/subscription-report.json
+          if-no-files-found: error
+          retention-days: 14

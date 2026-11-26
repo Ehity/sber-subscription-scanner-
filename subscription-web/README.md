@@ -11,10 +11,10 @@ deep-links на отмену и генерирует готовое заявле
 
 **Способ 1 — онлайн, ничего не устанавливая:** <https://ehity.github.io/sber-subscription-scanner-/>
 
-Приложение работает целиком в браузере: CSV-выписка анализируется прямо на
-странице (тот же алгоритм, портированный на JS). Есть встроенный генератор
-тестовой выписки. Ограничение браузерного режима — PDF-выписки и сохранение
-результата после перезагрузки страницы недоступны.
+Приложение работает целиком в браузере: CSV и текстовые PDF-выписки
+анализируются прямо на странице (тот же алгоритм, портированный на JS).
+Есть встроенный генератор тестовой выписки. Результат сохраняется в
+`sessionStorage` текущей вкладки; файл не отправляется на сервер.
 
 **Способ 2 — локально (полная версия: PDF + сохранение в SQLite):**
 
@@ -45,12 +45,12 @@ ssh -p 443 -R0:localhost:8000 free.pinggy.io
 ## Стек
 
 - **Backend**: FastAPI + Uvicorn + SQLite (анализ выписки, поиск подписок, генерация писем)
-- **Frontend**: React 18 + Vite + Tailwind CSS + Recharts (дашборд, графики)
+- **Frontend**: React 18 + Vite 8 + Tailwind CSS + Recharts (дашборд, графики)
 
 ## Запуск с нуля
 
-Нужен Python 3.11+. Node нужен только для пересборки UI — собранный
-`frontend/dist` уже в репозитории.
+Нужен Python 3.11+. Для пересборки UI требуется Node.js 22.12+ (Vite 8) —
+собранный `frontend/dist` уже в репозитории.
 
 ```bash
 git clone <repo-url> && cd subscription-web
@@ -63,12 +63,16 @@ cd backend && python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
 Открыть **http://127.0.0.1:8000** — фронтенд раздаётся прямо FastAPI,
 отдельный Node-сервер не нужен. Результат анализа сохраняется в
-`backend/scanner.db` и переживает перезапуск сервера.
+`backend/scanner.db` отдельно для каждой сессии и переживает перезапуск сервера.
+Фронтенд создаёт UUID и передаёт его в заголовке `X-Session-ID`.
 
 ## Пересборка UI (опционально)
 
 ```bash
-cd frontend && npm install && npm run build
+cd frontend
+npm ci
+npm audit --audit-level=low
+npm run build
 ```
 
 ## Как загрузить выписку
@@ -84,14 +88,22 @@ cd frontend && npm install && npm run build
 
 ## API
 
-| Метод | Эндпоинт              | Описание                                        |
-|-------|-----------------------|-------------------------------------------------|
-| GET   | `/api/health`         | Статус сервиса                                  |
-| GET   | `/api/subscriptions`  | Результат последнего анализа (или Empty State)  |
-| POST  | `/api/upload`         | multipart-загрузка CSV/PDF-выписки → анализ     |
-| POST  | `/api/generate-letter`| `{name, amount}` → текст заявления на отмену    |
-| POST  | `/api/reset`          | Сбросить состояние (очистить scanner.db)        |
-| GET   | `/api/generate-test*` | Тестовые выписки: CSV / PDF / JSON-превью       |
+| Метод | Эндпоинт               | Описание                                       |
+|-------|------------------------|------------------------------------------------|
+| GET   | `/api/health`          | Статус сервиса                                 |
+| GET   | `/api/subscriptions`   | Результат анализа текущей сессии               |
+| POST  | `/api/upload`          | multipart-загрузка CSV/PDF/TXT → анализ         |
+| POST  | `/api/generate-letter` | `{name, amount, period}` → заявление на отмену  |
+| POST  | `/api/reset`           | Очистить состояние только текущей сессии       |
+| GET   | `/api/generate-test*`  | Тестовые выписки: CSV / PDF / JSON-превью      |
+
+Для `/api/subscriptions`, `/api/upload` и `/api/reset` обязателен заголовок
+`X-Session-ID` длиной 16–128 символов (`A-Z`, `a-z`, `0-9`, `_`, `-`).
+Отсутствующий заголовок возвращает `422`, некорректный — `400`. Загрузка пустого
+файла — `400`, неподдерживаемый или неразбираемый файл — `422`, файл больше
+10 МБ — `413`. Общий размер multipart-запроса ограничен 11 МБ и проверяется до
+парсера, поэтому лишние части файла не могут быть бесконечно записаны во
+временное хранилище. Открытый CORS отключён; браузер обращается к API того же origin.
 
 ## Как работает анализ
 
@@ -108,13 +120,26 @@ cd frontend && npm install && npm run build
    Звук/Okko → СберПрайм, …) получают бейдж «Входит в …».
 5. **Deep links**: словарь `CANCEL_LINKS` ведёт на страницу управления/отмены
    сервиса; для неизвестных — поиск «как отменить подписку».
-6. **Хранение**: результат анализа — одна строка в SQLite
-   (`backend/storage.py`), состояние переживает перезапуск.
+6. **Хранение**: результат анализа хранится в SQLite (`backend/storage.py`)
+   под идентификатором сессии; состояние переживает перезапуск, но не доступно
+   другим сессиям. Записи старше 30 дней удаляются, одновременно хранится не
+   более 1000 последних сессий.
 
 ## Тесты
 
 ```bash
-python -m pytest backend/tests -v
+python -m pip install -r requirements.txt -r requirements-dev.txt
+python -m ruff check .
+python -m pytest backend/tests -q
+```
+
+Из корня репозитория дополнительно проверяются регрессии JS, parity
+Python/JS и согласованность HTML/JSON-отчёта:
+
+```bash
+node scripts/check_analyzer_regressions.mjs
+python scripts/check_parity.py
+python scripts/validate_report.py dist/subscription-report.json dist/subscription-report.html
 ```
 
 ## Docker (для хостинга)

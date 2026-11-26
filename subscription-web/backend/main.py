@@ -2,9 +2,10 @@
 
 Эндпоинты:
     GET  /api/health           — статус
-    GET  /api/subscriptions    — анализ или демо-данные (fallback mock)
-    POST /api/upload           — загрузка CSV-выписки, анализ
+    GET  /api/subscriptions    — результат анализа текущей сессии
+    POST /api/upload           — загрузка CSV/PDF/TXT-выписки и анализ
     POST /api/generate-letter  — текст заявления на отмену автопродления
+    POST /api/reset            — очистка текущей сессии
 """
 
 from __future__ import annotations
@@ -13,14 +14,13 @@ import re
 from datetime import date
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from analyzer import (
-    demo_payload,
     detect_subscriptions,
     monthly_expense_series_all,
     monthly_expense_series_from_txs,
@@ -31,34 +31,74 @@ from services_db import enrich_subscriptions
 from storage import clear_state, load_state, save_state
 from test_generator import generate_test_csv, generate_test_pdf, generate_test_with_data
 
-app = FastAPI(title="Сбер.Сканер Подписок API", version="1.0.0")
+app = FastAPI(title="Сбер.Сканер Подписок API", version="1.1.0")
 
-# Раздача собранного фронтенда (frontend/dist), если он собран
 _DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],          # для хакатонного MVP
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Результат последнего анализа хранится в SQLite (scanner.db, см. storage.py)
-# и переживает перезапуск сервера.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 
-@app.get("/api/health")
-def health() -> dict:
-    return {"status": "ok", "service": "Сбер.Сканер Подписок", "today": date.today().isoformat()}
+class UploadBodyLimitMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "POST" or scope.get("path") != "/api/upload":
+            await self.app(scope, receive, send)
+            return
+
+        for name, value in scope.get("headers", []):
+            if name.lower() == b"content-length":
+                try:
+                    if int(value) > MAX_REQUEST_BYTES:
+                        await self._reject(scope, receive, send)
+                        return
+                except ValueError:
+                    pass
+                break
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+            body.extend(message.get("body", b""))
+            if len(body) > MAX_REQUEST_BYTES:
+                await self._reject(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                break
+
+        delivered = False
+
+        async def replay_receive():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _reject(scope, receive, send):
+        response = JSONResponse(status_code=413, content={"detail": "Файл превышает лимит 10 МБ"})
+        await response(scope, receive, send)
 
 
-@app.get("/api/subscriptions")
-def get_subscriptions() -> dict:
-    """Анализ загруженной выписки; если её нет — пустое состояние (Empty State)."""
-    state = load_state()
-    if state is not None:
-        return state
-    # Нет загруженной выписки — возвращаем Empty State (БЕЗ demo_payload).
+app.add_middleware(UploadBodyLimitMiddleware)
+
+
+def require_session(x_session_id: str = Header(...)) -> str:
+    if not _SESSION_ID_RE.fullmatch(x_session_id):
+        raise HTTPException(status_code=400, detail="Некорректный идентификатор сессии")
+    return x_session_id
+
+
+def empty_state() -> dict:
     return {
         "mock": False,
         "subscriptions": [],
@@ -69,19 +109,35 @@ def get_subscriptions() -> dict:
     }
 
 
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok", "service": "Сбер.Сканер Подписок", "today": date.today().isoformat()}
+
+
+@app.get("/api/subscriptions")
+def get_subscriptions(session_id: str = Depends(require_session)) -> dict:
+    state = load_state(session_id)
+    return state if state is not None else empty_state()
+
+
 @app.post("/api/upload")
-async def upload_statement(file: UploadFile = File(...)) -> dict:
-    """Принимает CSV/PDF-выписку, ищет подписки и сохраняет результат анализа."""
-    content = await file.read()
+async def upload_statement(
+    session_id: str = Depends(require_session),
+    file: UploadFile = File(...),
+) -> dict:
+    """Принимает CSV/PDF-выписку, анализирует и сохраняет результат в сессии."""
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Файл превышает лимит 10 МБ")
     if not content:
         raise HTTPException(status_code=400, detail="Файл пуст")
 
     fname = (file.filename or "").lower()
     try:
         if fname.endswith(".pdf"):
-            txs = parse_pdf(content)
+            txs = await run_in_threadpool(parse_pdf, content)
         elif fname.endswith((".csv", ".txt")):
-            txs = parse_csv(content)
+            txs = await run_in_threadpool(parse_csv, content)
         else:
             raise HTTPException(
                 status_code=422,
@@ -89,49 +145,43 @@ async def upload_statement(file: UploadFile = File(...)) -> dict:
             )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    except Exception as e:  # битый PDF и т.п.
+    except Exception as e:
         raise HTTPException(status_code=422, detail=f"Не удалось разобрать файл: {e}") from e
 
-    subs = detect_subscriptions(txs)
+    subs = await run_in_threadpool(detect_subscriptions, txs)
     if not subs:
-        # Файл распарсен, но подписок нет — график показывает РЕАЛЬНЫЕ расходы,
-        # потенциальная экономия = 0 (отменять нечего).
         result = {
             "mock": False,
             "subscriptions": [],
-            "monthly": monthly_expense_series_all(txs),
+            "monthly": await run_in_threadpool(monthly_expense_series_all, txs),
             "total_monthly": 0,
             "total_yearly": 0,
             "message": (f"В выписке «{file.filename}» ({len(txs)} транзакций) не найдено "
                         "регулярных списаний — показаны общие расходы по выписке"),
         }
-        save_state(result)
-        return result
-
-    # Подписки найдены — обогащаем их Deep Links (cancel_url) и сохраняем.
-    subs = enrich_subscriptions(subs)
-    result = {
-        "mock": False,
-        "subscriptions": subs,
-        "monthly": monthly_expense_series_from_txs(txs, subs),
-        "total_monthly": round(sum(abs(s["monthly_cost"]) for s in subs), 2),
-        "total_yearly": round(sum(abs(s["yearly_cost"]) for s in subs), 2),
-        "message": f"Выписка «{file.filename}»: {len(txs)} транзакций, найдено подписок: {len(subs)}",
-    }
-    save_state(result)
+    else:
+        subs = enrich_subscriptions(subs)
+        result = {
+            "mock": False,
+            "subscriptions": subs,
+            "monthly": await run_in_threadpool(monthly_expense_series_from_txs, txs, subs),
+            "total_monthly": round(sum(abs(s["monthly_cost"]) for s in subs), 2),
+            "total_yearly": round(sum(abs(s["yearly_cost"]) for s in subs), 2),
+            "message": f"Выписка «{file.filename}»: {len(txs)} транзакций, найдено подписок: {len(subs)}",
+        }
+    save_state(session_id, result)
     return result
 
 
 @app.post("/api/reset")
-def reset() -> dict:
-    """Сбрасывает загруженную выписку, возвращает сервис в исходное состояние."""
-    clear_state()
+def reset(session_id: str = Depends(require_session)) -> dict:
+    clear_state(session_id)
     return {"status": "reset"}
 
 
 @app.get("/api/generate-test")
 def generate_test():
-    """Возвращает тестовую CSV-выписку без подписок (для демонстрации Empty State)."""
+    """Возвращает синтетическую CSV-выписку с подписками и обычными тратами."""
     from fastapi.responses import Response
     csv_data = generate_test_csv()
     return Response(
@@ -143,7 +193,7 @@ def generate_test():
 
 @app.get("/api/generate-test-pdf")
 def generate_test_pdf_endpoint():
-    """Возвращает тестовую PDF-выписку без подписок."""
+    """Возвращает синтетическую PDF-выписку с подписками и обычными тратами."""
     from fastapi.responses import Response
     pdf_data = generate_test_pdf()
     return Response(
@@ -264,21 +314,27 @@ def generate_letter(req: LetterRequest) -> dict:
     return {"letter": letter, "name": req.name}
 
 
-# ---------------------------------------------------------------------------
-# Раздача production-сборки фронтенда (один сервер на всё: http://127.0.0.1:8000)
-# Монтируется последним, чтобы не перехватывать /api-роуты.
-# ---------------------------------------------------------------------------
-if _DIST.exists():
-    app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
+def _spa_candidate(path: str, dist: Path) -> Path:
+    candidate = (dist / path).resolve()
+    if candidate.is_relative_to(dist) and candidate.is_file():
+        return candidate
+    return dist / "index.html"
+
+
+def register_spa_routes(app: FastAPI, dist: Path) -> None:
+    if not dist.exists():
+        return
+    dist = dist.resolve()
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
-        return FileResponse(_DIST / "index.html")
+        return FileResponse(dist / "index.html")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa_fallback(path: str) -> FileResponse:
-        """SPA-fallback: любые не-/api пути отдают index.html."""
-        candidate = _DIST / path
-        if candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(_DIST / "index.html")
+        return FileResponse(_spa_candidate(path, dist))
+
+
+# Раздача production-сборки фронтенда монтируется последним, после /api-роутов.
+register_spa_routes(app, _DIST)

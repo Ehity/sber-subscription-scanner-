@@ -1,6 +1,6 @@
 """Тесты services_db: дип-линки отмены и карта «входит в другую подписку»."""
 
-from services_db import CANCEL_LINKS, INCLUDED_IN, enrich_subscriptions, get_cancel_url
+from services_db import CANCEL_LINKS, enrich_subscriptions, get_cancel_url
 
 
 def test_fixed_cancel_links():

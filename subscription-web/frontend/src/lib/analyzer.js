@@ -176,12 +176,16 @@ export function moneyMatches(s, strict = true) {
   return out;
 }
 
+function validDate(year, month, day) {
+  const d = new Date(year, month - 1, day);
+  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day ? d : null;
+}
+
 export function parsePdfDateStr(s) {
   const m = String(s).match(/^(\d{2})[./](\d{2})[./](\d{2,4})$/);
   if (!m) return null;
   const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
-  const d = new Date(y, +m[2] - 1, +m[1]);
-  return Number.isNaN(d.getTime()) ? null : d;
+  return validDate(y, +m[2], +m[1]);
 }
 
 // MCC-коды торговых точек, где подписок не бывает: продукты, общепит,
@@ -884,6 +888,11 @@ export function translit(s) {
   return String(s).toUpperCase().replace(/[А-ЯЁ]/g, (c) => TRANSLIT[c] ?? c);
 }
 
+export function subscriptionId(title) {
+  const slug = translit(title).replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "").toLowerCase();
+  return slug || "sub";
+}
+
 export function normalizeDescription(desc) {
   // транслитерация: «ПЯТЕРОЧКА» и «PYATEROCHKA» — один и тот же магазин
   let s = translit(desc);
@@ -936,11 +945,11 @@ function groupKey(description) {
 const dateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function addMonths(d, months) {
-  const m = d.getMonth() + months; // 0-based, как getMonth()
+  const m = d.getMonth() + months;
   const year = d.getFullYear() + Math.floor(m / 12);
   const month = ((m % 12) + 12) % 12;
-  const day = Math.min(d.getDate(), [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month]);
-  return new Date(year, month, day);
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return new Date(year, month, Math.min(d.getDate(), lastDay));
 }
 
 // Кластеризация сумм: у настоящей подписки списания одинаковые. Разовые
@@ -984,8 +993,8 @@ function stableCharges(items, minEvents) {
   return { stable, current: priced[Math.floor(priced.length / 2)] };
 }
 
-export function detectSubscriptions(txs) {
-  const today = new Date();
+export function detectSubscriptions(txs, asOf) {
+  const today = asOf ? new Date(`${asOf}T00:00:00`) : new Date();
   // микросписания (< 1 ₽) и нули — обрывки реквизитов, не операции
   txs = txs.filter((t) => Math.abs(t.amount) >= 1);
   const groups = new Map();
@@ -1009,9 +1018,14 @@ export function detectSubscriptions(txs) {
       const b = translit(name).replace(/[^A-Z0-9]/g, "");
       if (b.length >= 4 && (a.includes(b) || (a.length >= 4 && b.includes(a)))) {
         const src = groups.get("norm|" + nk.value);
-        const dst = groups.get("brand|" + name);
-        if (src && dst) dst.items.push(...src.items);
-        groups.delete("norm|" + nk.value);
+        if (src) {
+          const brandKey = "brand|" + name;
+          if (!groups.has(brandKey)) {
+            groups.set(brandKey, { key: { kind: "brand", value: name }, items: [] });
+          }
+          groups.get(brandKey).items.push(...src.items);
+          groups.delete("norm|" + nk.value);
+        }
         break;
       }
     }
@@ -1077,7 +1091,7 @@ export function detectSubscriptions(txs) {
       nextDate = addMonths(nextDate, MONTHS[period]);
     }
     subs.push({
-      id: (title.toLowerCase().replace(/\W+/g, "_").slice(0, 40)) || "sub",
+      id: subscriptionId(title),
       name,
       category: canon[1],
       icon: canon[2],
@@ -1089,7 +1103,7 @@ export function detectSubscriptions(txs) {
       // сколько уже отдано этому сервису за период выписки
       total_paid: +stable.reduce((acc, t) => acc + Math.abs(t.amount), 0).toFixed(2),
       // списаний давно нет — подписку, похоже, уже отменили
-      active: (todayMid - last) / 86400000 <= MONTHS[period] * 31 * 2,
+      active: Math.round((todayMid - last) / 86400000) <= MONTHS[period] * 31 * 2,
       first_charge: dateKey(stable[0].date),
       last_charge: dateKey(last),
       next_charge: dateKey(nextDate),
@@ -1181,9 +1195,9 @@ function parseDateStr(s) {
   ]) {
     const m = s.trim().match(re);
     if (m) {
-      if (fmt === "Y-M-D") return new Date(+m[1], +m[2] - 1, +m[3]);
+      if (fmt === "Y-M-D") return validDate(+m[1], +m[2], +m[3]);
       const y = fmt === "D.M.Yy" ? 2000 + +m[3] : +m[3];
-      return new Date(y, +m[2] - 1, +m[1]);
+      return validDate(y, +m[2], +m[1]);
     }
   }
   return null;

@@ -7,6 +7,21 @@ import {
 const BASE = "";
 // "server" — есть backend (start_web.bat); "static" — анализ в браузере (GitHub Pages).
 let mode = null;
+const SESSION_KEY = "scannerSessionId";
+
+function sessionId() {
+  const saved = sessionStorage.getItem(SESSION_KEY);
+  if (saved) return saved;
+  const created = globalThis.crypto.randomUUID();
+  sessionStorage.setItem(SESSION_KEY, created);
+  return created;
+}
+
+async function apiFetch(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  headers.set("X-Session-ID", sessionId());
+  return fetch(`${BASE}${path}`, { ...options, headers });
+}
 
 async function detectMode() {
   if (mode) return mode;
@@ -64,7 +79,7 @@ export async function fetchSubscriptions() {
     const saved = sessionStorage.getItem("scannerState");
     return saved ? JSON.parse(saved) : emptyState();
   }
-  const res = await fetch(`${BASE}/api/subscriptions`);
+  const res = await apiFetch("/api/subscriptions");
   if (!res.ok) throw new Error("Не удалось получить данные");
   return res.json();
 }
@@ -84,7 +99,7 @@ export async function uploadStatement(file) {
   if ((await detectMode()) === "server") {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`${BASE}/api/upload`, { method: "POST", body: form });
+    const res = await apiFetch("/api/upload", { method: "POST", body: form });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || "Ошибка загрузки файла");
     return data;
@@ -120,7 +135,7 @@ export async function uploadStatement(file) {
 
 export async function resetToDemo() {
   if ((await detectMode()) === "server") {
-    await fetch(`${BASE}/api/reset`, { method: "POST" });
+    await apiFetch("/api/reset", { method: "POST" });
   } else {
     sessionStorage.removeItem("scannerState");
   }
@@ -159,7 +174,7 @@ export async function uploadTestToScan(csvText) {
     const form = new FormData();
     const file = new File([new Blob([csvText], { type: "text/csv" })], "test_statement.csv", { type: "text/csv" });
     form.append("file", file);
-    const res = await fetch(`${BASE}/api/upload`, { method: "POST", body: form });
+    const res = await apiFetch("/api/upload", { method: "POST", body: form });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || "Ошибка загрузки тестовой выписки");
     return data;

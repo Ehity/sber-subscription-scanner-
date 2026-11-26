@@ -1,0 +1,12 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+"subscription-web/backend/main.py" = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["analyzer", "main", "report", "services_db", "storage", "test_generator"]

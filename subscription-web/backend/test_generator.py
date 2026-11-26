@@ -1,3 +1,4 @@
+import base64
 import io
 import random
 from datetime import date, timedelta
@@ -146,9 +147,6 @@ def generate_test_pdf():
     c.showPage()
     c.save()
     return buf.getvalue()
-
-
-import base64
 
 
 def generate_test_with_data():

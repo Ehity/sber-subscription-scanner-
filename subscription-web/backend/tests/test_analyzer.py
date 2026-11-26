@@ -11,8 +11,8 @@ from analyzer import (
     detect_subscriptions,
     normalize_description,
     parse_csv,
+    subscription_id,
 )
-
 
 # --------------------------------------------------------------------------
 # Вспомогательные конструкторы
@@ -101,6 +101,11 @@ def test_canonical_name_unknown_returns_none():
 def test_normalize_description_drops_noise_tokens():
     # домен/телефон/стоп-слова исчезают, остаётся чистое имя бренда
     assert normalize_description("NETFLIX.COM 866-579-7172 US") == "NETFLIX"
+
+
+def test_subscription_id_keeps_long_names_distinct():
+    prefix = "UNKNOWN SERVICE " + "A" * 50
+    assert subscription_id(f"{prefix} ALPHA") != subscription_id(f"{prefix} BETA")
 
 
 # --------------------------------------------------------------------------
@@ -300,7 +305,7 @@ def test_utility_payments_not_subscriptions():
     for i in range(4):
         txs.append({"date": date(2026, 1, 5) + timedelta(days=30 * i),
                     "amount": -6409.78,
-                    "description": "302328101501100603936,754.46 4900,941612\RU\Yekaterinburg\3DI2 FRISBI USLU*FRISB\\"})
+                    "description": "302328101501100603936,754.46 4900,941612\\RU\\Yekaterinburg\\3DI2 FRISBI USLU*FRISB\\"})
     txs.append({"date": date(2026, 5, 5), "amount": -500, "description": "ГИС ЖКХ КВАРТПЛАТА"})
     subs = detect_subscriptions(txs)
     assert subs == []
